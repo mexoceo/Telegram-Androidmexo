@@ -1,0 +1,109 @@
+# Mexogram — official Telegram base: base-build workflow (NO rebrand yet)
+#
+# Put this file in the NEW forked repo at:
+#   .github/workflows/build.yml
+# (GitHub web: Add file -> Create new file -> path ".github/workflows/build.yml"
+#  -> paste -> Commit. No file upload from the phone is needed.)
+#
+# Run it from: Actions tab -> "Mexogram Base Build" -> Run workflow.
+# It is workflow_dispatch ONLY (no push trigger, no upload job), so it
+# never posts anything to Telegram and needs no bot/channel secrets.
+#
+# What it builds: the UNCHANGED official Telegram 13.2.2 (versionCode 7303)
+# as :TMessagesProj_App:assembleAfatRelease — the app module. TMessagesProj
+# itself is a library (apply plugin: 'com.android.library'), so building
+# it alone produces no APK; the Nagram workflow's "TMessagesProj:assembleRelease"
+# task does NOT work on this base.
+#
+# Verified against upstream master on 2026-11-28 ~07:10 IST (raw files read):
+# - gradle.properties: APP_VERSION_CODE=7303, APP_VERSION_NAME=13.2.2,
+#   APP_PACKAGE=org.telegram.messenger, IS_PRIVATE=false, Gradle 8.13,
+#   AGP 8.13.2 (root build.gradle), Kotlin 2.1.0
+# - TMessagesProj/build.gradle: compileSdk 36, buildTools 36.0.0,
+#   ndkVersion 27.2.12479018, cmake 3.22.1, minSdk 23, targetSdk 36
+# - TMessagesProj_App/build.gradle: release signing uses
+#   ../TMessagesProj/config/release.keystore + RELEASE_STORE_PASSWORD /
+#   RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD from gradle.properties;
+#   flavors bundleAfat + afat; output file is "app.apk"
+# - BuildVars.java: APP_ID = 4, APP_HASH = "014b35b6184100b085b0d0572f9b5103"
+#   (Telegram's dummy pair — login will NOT work on this base build until
+#   the API-injection step in the rebrand phase replaces them)
+# - .gitmodules lists 20 submodules (ffmpeg, boringssl, td, tgcalls,
+#   tlottie, libvpx, dav1d, jlatexmath, media, ...), so checkout MUST use
+#   submodules: recursive. A plain checkout fails the native build.
+# - Setup steps mirror Nagram main's proven release.yml (checkout@v7,
+#   setup-java@v6 JDK 17 temurin, setup-android@v4, ccache, NDK install,
+#   gradle/actions/setup-gradle@v6).
+#
+# OPEN RISKS (not verified — first run will prove them):
+# 1. The dummy keystore + dummy passwords shipped in gradle.properties may
+#    not match. If the build fails at signing, the fix is his own keystore
+#    (~/workspace/mexogram/release.keystore, alias key0) + the 3 keystore
+#    lines — NOT a code change.
+# 2. First-build time is unknown (20 submodules + native CMake); expect
+#    30-90+ minutes, like the Nagram builds. ccache is on to help re-runs.
+# 3. APP_PACKAGE is still org.telegram.messenger. Do NOT install this base
+#    APK on a phone that has official Telegram — same package + different
+#    signature = install refused. Before the first INSTALL (not build),
+#    pick a new APP_PACKAGE (suggestion: org.telegram.messenger.mexogram)
+#    in gradle.properties. That means a fresh install + fresh login; the
+#    old Nagram-based Mexogram (xyz.nextalone.nagram) stays untouched.
+
+name: Mexogram Base Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Gradle Build
+    runs-on: ubuntu-latest
+
+    env:
+      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_MAXSIZE: "5G"
+      CCACHE_HARDLINK: "true"
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK Tools
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          append-timestamp: false
+          key: native-${{ github.job }}
+          max-size: 5G
+
+      - name: Install NDK
+        run: |
+          echo "y" | sdkmanager --install "ndk;27.2.12479018" --sdk_root=${ANDROID_SDK_ROOT} &> /dev/null
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          echo "ndk.dir=${ANDROID_HOME}/ndk/27.2.12479018" >> local.properties
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Base Build (unchanged official source)
+        run: |
+          ./gradlew :TMessagesProj_App:assembleAfatRelease --build-cache --no-configuration-cache
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Mexogram-official-base
+          path: TMessagesProj_App/build/outputs/apk/afat/release/
